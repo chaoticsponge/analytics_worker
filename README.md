@@ -67,6 +67,9 @@ Edit your ignored `wrangler.jsonc`:
 - `IP_RETENTION_DAYS` defaults to 7, valid range 1–30. Daily cleanup clears IPs
   from older versioned rows while retaining their aggregate measurement fields.
 - `COLLECT_COUNTRY` defaults to `false`; if enabled, only the country code is stored.
+- `COUNT_COUNTRIES` defaults to `false`; if enabled, `country_views` keeps page views per country per
+  month, with no IP, visitor or page, and `GET /countries` returns the totals publicly. Countries with
+  fewer than five views are listed without a number. Apply migration `0003` before enabling it.
 - Campaign collection is disabled unless you explicitly configure
   `CAMPAIGN_SOURCES` and `CAMPAIGN_NAMES` and enable it in the script tag. Only
   exact allowlisted values are stored. Search terms and free-form UTM values are

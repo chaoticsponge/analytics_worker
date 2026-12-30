@@ -15,7 +15,8 @@
     "IP_RETENTION_DAYS": "7",
     "TRACK_VISITORS": "true",
     "LOG_IPS": "true",
-    "COLLECT_COUNTRY": "false"
+    "COLLECT_COUNTRY": "false",
+    "COUNT_COUNTRIES": "false"
   },
   "d1_databases": [{
     "binding": "DB",

@@ -115,4 +115,34 @@ describe('Privacy analytics Worker', () => {
 		expect(remaining.some(row => row.tracker_version === null)).toBe(true);
 		expect(remaining.some(row => row.event_id !== null)).toBe(true);
 	});
+
+	it('counts countries by month without linking them to a visit', async () => {
+		const on = { ...config, COUNT_COUNTRIES: 'true' };
+		const send = (country, body = event(), headers = {}, settings = on) => {
+			const request = new Request('https://collector.example/analytics', { method: 'POST',
+				headers: { Origin: origin, 'Content-Type': 'text/plain', ...headers }, body: JSON.stringify(body) });
+			Object.defineProperty(request, 'cf', { value: { country } });
+			return worker.fetch(request, settings);
+		};
+		const repeated = event();
+		for (let i = 0; i < 3; i++) expect((await send('MY', { ...repeated, active_ms: i })).status).toBe(204);
+		for (let i = 0; i < 4; i++) await send('MY');
+		await send('SG');
+		for (const country of ['XX', 'T1', undefined]) await send(country);
+		await send('DE', event(), { 'User-Agent': 'Googlebot/2.1' });
+		await send('DE', event({ path: '/.env' }));
+		await send('DE', event(), { 'Sec-GPC': '1' });
+		await send('DE', event(), {}, config);
+		const month = new Date().toISOString().slice(0, 7);
+		expect((await env.DB.prepare('SELECT * FROM country_views ORDER BY country').all()).results)
+			.toEqual([{ month, country: 'MY', views: 5 }, { month, country: 'SG', views: 1 }]);
+		expect((await rows()).every(row => row.country === null)).toBe(true);
+		const get = (settings, init = { headers: { Origin: origin } }) => worker.fetch(new Request('https://collector.example/countries', init), settings);
+		const response = await get(on);
+		expect(response.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+		expect(await response.json()).toEqual({ since: month, countries: { MY: 5 }, few: ['SG'] });
+		expect((await get(on, { headers: { Origin: 'https://foreign.example' } })).headers.has('Access-Control-Allow-Origin')).toBe(false);
+		expect((await get(on, { method: 'POST' })).status).toBe(405);
+		expect((await get(config)).status).toBe(404);
+	});
 });

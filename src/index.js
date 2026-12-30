@@ -2,6 +2,8 @@ import crawlerTokens from '../crawler_tokens.json';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_BODY = 4096;
+// Countries with fewer views than this are listed publicly without a number.
+const MIN_PUBLIC_VIEWS = 5;
 const list = value => new Set((value || '').split(',').map(item => item.trim()).filter(Boolean));
 
 function deviceInfo(request, body) {
@@ -76,6 +78,27 @@ async function readBody(request) {
 	return JSON.parse(text + decoder.decode());
 }
 
+// Public totals for the map: country codes and view counts, nothing about individual visits.
+async function countryTotals(request, env) {
+	const headers = { 'Cache-Control': 'public, max-age=60', 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' };
+	const origin = request.headers.get('Origin');
+	if (origin && list(env.ALLOWED_ORIGINS).has(origin)) headers['Access-Control-Allow-Origin'] = origin;
+	if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: { ...headers, 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' } });
+	try {
+		const { results } = await env.DB.prepare(`SELECT country, SUM(views) AS views, MIN(month) AS since
+            FROM country_views GROUP BY country ORDER BY views DESC, country`).all();
+		const countries = {}, few = [];
+		for (const row of results) {
+			if (row.views >= MIN_PUBLIC_VIEWS) countries[row.country] = row.views;
+			else few.push(row.country);
+		}
+		const since = results.reduce((first, row) => (!first || row.since < first ? row.since : first), null);
+		return new Response(JSON.stringify({ since, countries, few: few.sort() }), { headers });
+	} catch {
+		return new Response('{"error":"unavailable"}', { status: 503, headers: { ...headers, 'Cache-Control': 'no-store' } });
+	}
+}
+
 export default {
 	async scheduled(_controller, env) {
 		const configured = Number(env.RETENTION_DAYS || 90);
@@ -92,7 +115,9 @@ export default {
 	async fetch(request, env) {
 		const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' };
 		const respond = (text, status) => new Response(text, { status, headers });
-		if (new URL(request.url).pathname !== '/analytics') return respond('Not found', 404);
+		const pathname = new URL(request.url).pathname;
+		if (pathname === '/countries' && env.COUNT_COUNTRIES === 'true') return countryTotals(request, env);
+		if (pathname !== '/analytics') return respond('Not found', 404);
 		const origin = request.headers.get('Origin');
 		if (!origin || !list(env.ALLOWED_ORIGINS).has(origin)) return respond('Forbidden', 403);
 		headers['Access-Control-Allow-Origin'] = origin;
@@ -125,7 +150,9 @@ export default {
 		// Cloudflare supplies this header; never trust the payload or X-Forwarded-For.
 		const connectingIp = request.headers.get('CF-Connecting-IP') || '';
 		const ip = env.LOG_IPS !== 'false' && connectingIp.length <= 45 && /^[0-9a-f:.]+$/i.test(connectingIp) ? connectingIp : null;
-		const country = env.COLLECT_COUNTRY === 'true' && /^[A-Z]{2}$/.test(request.cf?.country || '') ? request.cf.country : null;
+		// XX means Cloudflare does not know the country.
+		const place = /^[A-Z]{2}$/.test(request.cf?.country || '') && request.cf.country !== 'XX' ? request.cf.country : null;
+		const country = env.COLLECT_COUNTRY === 'true' ? place : null;
 		const source = list(env.CAMPAIGN_SOURCES).has(body.utm_source) ? body.utm_source : null;
 		const campaign = source && list(env.CAMPAIGN_NAMES).has(body.utm_campaign) ? body.utm_campaign : null;
 		const viewport = ['small', 'medium', 'large'].includes(body.viewport_class) ? body.viewport_class : 'unknown';
@@ -143,7 +170,16 @@ export default {
 				.bind(now, path, referrerHost(body.referrer, env, origin), duration,
 					body.scroll_pct, session, source, campaign, device.type, device.os, device.browser,
 					country, eventId, version, device.source, viewport, visitor, ip, device.bot);
-			const statements = [insert];
+			const statements = [];
+			// Add one to this month's total for the country. Runs before the insert so that later updates
+			// of the same page view are not counted again. The total has no link back to the visit.
+			if (env.COUNT_COUNTRIES === 'true' && place && device.type !== 'bot' && list(env.PUBLIC_PATHS || '/').has(path)) {
+				statements.push(env.DB.prepare(`INSERT INTO country_views (month, country, views)
+                    SELECT ?, ?, 1 WHERE NOT EXISTS (SELECT 1 FROM analytics WHERE event_id = ?)
+                    ON CONFLICT(month, country) DO UPDATE SET views = views + 1`)
+					.bind(new Date(now).toISOString().slice(0, 7), place, eventId));
+			}
+			statements.push(insert);
 			if (visitor) statements.push(env.DB.prepare(`INSERT INTO visitors (visitor_id, first_seen, last_seen)
                 VALUES (?, ?, ?) ON CONFLICT(visitor_id) DO UPDATE SET last_seen = MAX(visitors.last_seen, excluded.last_seen)`)
 				.bind(visitor, now, now));
