@@ -96,9 +96,21 @@ async function cityTotals(env) {
 		.sort((a, b) => b.views - a.views || a.city.localeCompare(b.city)).slice(0, 500);
 }
 
+const shortText = value => (typeof value === 'string' && value.length <= 80 ? value.trim() : '');
+const roundDegrees = value => (value && Number.isFinite(Number(value)) ? Math.round(Number(value) * 10) / 10 : null);
+
+// Where the person asking seems to be, so the page can greet them. Only sent back to them, never stored.
+function visitorPlace(request) {
+	if (request.headers.get('Sec-GPC') === '1' || request.headers.get('DNT') === '1') return null;
+	const country = request.cf?.country || '', city = shortText(request.cf?.city);
+	if (!/^[A-Z]{2}$/.test(country) || country === 'XX' || !city) return null;
+	const lat = roundDegrees(request.cf.latitude), lon = roundDegrees(request.cf.longitude);
+	return { country, city, lat: lon === null ? null : lat, lon: lat === null ? null : lon };
+}
+
 // Public totals for the map: places and view counts, nothing about individual visits.
 async function countryTotals(request, env) {
-	const headers = { 'Cache-Control': 'public, max-age=60', 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' };
+	const headers = { 'Cache-Control': 'private, max-age=60', 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' };
 	const origin = request.headers.get('Origin');
 	if (origin && list(env.ALLOWED_ORIGINS).has(origin)) headers['Access-Control-Allow-Origin'] = origin;
 	if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: { ...headers, 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' } });
@@ -112,7 +124,7 @@ async function countryTotals(request, env) {
 		}
 		const since = results.reduce((first, row) => (!first || row.since < first ? row.since : first), null);
 		const cities = env.COUNT_CITIES === 'true' ? await cityTotals(env) : [];
-		return new Response(JSON.stringify({ since, countries, few: few.sort(), cities }), { headers });
+		return new Response(JSON.stringify({ since, countries, few: few.sort(), cities, you: env.COUNT_CITIES === 'true' ? visitorPlace(request) : null }), { headers });
 	} catch {
 		return new Response('{"error":"unavailable"}', { status: 503, headers: { ...headers, 'Cache-Control': 'no-store' } });
 	}
@@ -198,15 +210,13 @@ export default {
                     ON CONFLICT(month, country) DO UPDATE SET views = views + 1`)
 					.bind(new Date(now).toISOString().slice(0, 7), place, eventId));
 				// The city as Cloudflare estimates it, with its position rounded to about 10 km.
-				const text = value => (typeof value === 'string' && value.length <= 80 ? value.trim() : '');
-				const degrees = value => (value && Number.isFinite(Number(value)) ? Math.round(Number(value) * 10) / 10 : null);
-				const city = text(request.cf.city), lat = degrees(request.cf.latitude), lon = degrees(request.cf.longitude);
+				const city = shortText(request.cf.city), lat = roundDegrees(request.cf.latitude), lon = roundDegrees(request.cf.longitude);
 				if (env.COUNT_CITIES === 'true' && city) {
 					statements.push(env.DB.prepare(`INSERT INTO city_views (month, country, region, city, lat, lon, views)
                         SELECT ?, ?, ?, ?, ?, ?, 1 WHERE NOT EXISTS (SELECT 1 FROM analytics WHERE event_id = ?)
                         ON CONFLICT(month, country, region, city) DO UPDATE SET views = views + 1,
                             lat = COALESCE(lat, excluded.lat), lon = COALESCE(lon, excluded.lon)`)
-						.bind(new Date(now).toISOString().slice(0, 7), place, text(request.cf.region), city,
+						.bind(new Date(now).toISOString().slice(0, 7), place, shortText(request.cf.region), city,
 							lon === null ? null : lat, lat === null ? null : lon, eventId));
 				}
 			}

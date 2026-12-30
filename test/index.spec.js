@@ -140,7 +140,7 @@ describe('Privacy analytics Worker', () => {
 		const get = (settings, init = { headers: { Origin: origin } }) => worker.fetch(new Request('https://collector.example/countries', init), settings);
 		const response = await get(on);
 		expect(response.headers.get('Access-Control-Allow-Origin')).toBe(origin);
-		expect(await response.json()).toEqual({ since: month, countries: { MY: 5 }, few: ['SG'], cities: [] });
+		expect(await response.json()).toEqual({ since: month, countries: { MY: 5 }, few: ['SG'], cities: [], you: null });
 		expect((await get(on, { headers: { Origin: 'https://foreign.example' } })).headers.has('Access-Control-Allow-Origin')).toBe(false);
 		expect((await get(on, { method: 'POST' })).status).toBe(405);
 		expect((await get(config)).status).toBe(404);
@@ -171,5 +171,24 @@ describe('Privacy analytics Worker', () => {
 			{ country: 'US', region: 'Maine', city: 'Portland', views: 5, lat: 43.7, lon: -70.3 },
 		]);
 		expect((await rows()).every(row => row.city === null && row.country === null)).toBe(true);
+	});
+
+	it('tells visitors only their own city and does not store it', async () => {
+		const on = { ...config, COUNT_COUNTRIES: 'true', COUNT_CITIES: 'true' };
+		const ask = async (cf, headers = {}, settings = on) => {
+			const request = new Request('https://collector.example/countries', { headers: { Origin: origin, ...headers } });
+			Object.defineProperty(request, 'cf', { value: cf });
+			const response = await worker.fetch(request, settings);
+			expect(response.headers.get('Cache-Control')).toBe('private, max-age=60');
+			return (await response.json()).you;
+		};
+		const kl = { country: 'MY', region: 'Kuala Lumpur', city: 'Kuala Lumpur', latitude: '3.14120', longitude: '101.68653', postalCode: '50000' };
+		expect(await ask(kl)).toEqual({ country: 'MY', city: 'Kuala Lumpur', lat: 3.1, lon: 101.7 });
+		expect(await ask({ ...kl, latitude: undefined })).toMatchObject({ lat: null, lon: null });
+		for (const cf of [undefined, { country: 'MY' }, { country: 'XX', city: 'Somewhere' }]) expect(await ask(cf)).toBeNull();
+		for (const header of ['Sec-GPC', 'DNT']) expect(await ask(kl, { [header]: '1' })).toBeNull();
+		expect(await ask(kl, {}, { ...on, COUNT_CITIES: 'false' })).toBeNull();
+		expect((await env.DB.prepare('SELECT * FROM city_views').all()).results).toHaveLength(0);
+		expect(await rows()).toHaveLength(0);
 	});
 });

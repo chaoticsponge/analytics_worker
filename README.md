@@ -72,7 +72,9 @@ Edit your ignored `wrangler.jsonc`:
   fewer than five views are listed without a number. Apply migration `0003` before enabling it.
 - `COUNT_CITIES` defaults to `false`; with `COUNT_COUNTRIES` on, `city_views` does the same per city, using
   Cloudflare's estimate and a position rounded to 0.1 degree. Cities with fewer than five views are left
-  out of the public totals. Apply migration `0004` before enabling it.
+  out of the public totals. Apply migration `0004` before enabling it. The response also tells each
+  visitor their own estimated city, so the page can greet them. It is not stored, and is left out for
+  browsers that send GPC or DNT.
 - Campaign collection is disabled unless you explicitly configure
   `CAMPAIGN_SOURCES` and `CAMPAIGN_NAMES` and enable it in the script tag. Only
   exact allowlisted values are stored. Search terms and free-form UTM values are
