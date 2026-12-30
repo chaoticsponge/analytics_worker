@@ -16,7 +16,8 @@
     "TRACK_VISITORS": "true",
     "LOG_IPS": "true",
     "COLLECT_COUNTRY": "false",
-    "COUNT_COUNTRIES": "false"
+    "COUNT_COUNTRIES": "false",
+    "COUNT_CITIES": "false"
   },
   "d1_databases": [{
     "binding": "DB",

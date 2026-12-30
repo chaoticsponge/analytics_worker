@@ -70,6 +70,9 @@ Edit your ignored `wrangler.jsonc`:
 - `COUNT_COUNTRIES` defaults to `false`; if enabled, `country_views` keeps page views per country per
   month, with no IP, visitor or page, and `GET /countries` returns the totals publicly. Countries with
   fewer than five views are listed without a number. Apply migration `0003` before enabling it.
+- `COUNT_CITIES` defaults to `false`; with `COUNT_COUNTRIES` on, `city_views` does the same per city, using
+  Cloudflare's estimate and a position rounded to 0.1 degree. Cities with fewer than five views are left
+  out of the public totals. Apply migration `0004` before enabling it.
 - Campaign collection is disabled unless you explicitly configure
   `CAMPAIGN_SOURCES` and `CAMPAIGN_NAMES` and enable it in the script tag. Only
   exact allowlisted values are stored. Search terms and free-form UTM values are

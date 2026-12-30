@@ -140,9 +140,36 @@ describe('Privacy analytics Worker', () => {
 		const get = (settings, init = { headers: { Origin: origin } }) => worker.fetch(new Request('https://collector.example/countries', init), settings);
 		const response = await get(on);
 		expect(response.headers.get('Access-Control-Allow-Origin')).toBe(origin);
-		expect(await response.json()).toEqual({ since: month, countries: { MY: 5 }, few: ['SG'] });
+		expect(await response.json()).toEqual({ since: month, countries: { MY: 5 }, few: ['SG'], cities: [] });
 		expect((await get(on, { headers: { Origin: 'https://foreign.example' } })).headers.has('Access-Control-Allow-Origin')).toBe(false);
 		expect((await get(on, { method: 'POST' })).status).toBe(405);
 		expect((await get(config)).status).toBe(404);
+	});
+
+	it('counts cities, joins older records and leaves small ones out', async () => {
+		const on = { ...config, COUNT_COUNTRIES: 'true', COUNT_CITIES: 'true' };
+		const send = (cf, body = event(), settings = on) => {
+			const request = new Request('https://collector.example/analytics', { method: 'POST',
+				headers: { Origin: origin, 'Content-Type': 'text/plain' }, body: JSON.stringify(body) });
+			Object.defineProperty(request, 'cf', { value: cf });
+			return worker.fetch(request, settings);
+		};
+		const kl = { country: 'MY', region: 'Kuala Lumpur', city: 'Kuala Lumpur', latitude: '3.14120', longitude: '101.68653', postalCode: '50000' };
+		await env.DB.prepare("INSERT INTO city_views VALUES ('2025-11', 'MY', '', 'Kuala Lumpur', NULL, NULL, 3)").run();
+		const repeated = event();
+		for (let i = 0; i < 3; i++) expect((await send(kl, { ...repeated, active_ms: i })).status).toBe(204);
+		await send(kl);
+		for (let i = 0; i < 6; i++) await send({ ...kl, region: 'Oregon', country: 'US', city: 'Portland', latitude: undefined });
+		for (let i = 0; i < 5; i++) await send({ country: 'US', region: 'Maine', city: 'Portland', latitude: '43.66', longitude: '-70.26' });
+		await send({ country: 'SG', city: 'Singapore', latitude: '1.3', longitude: '103.9' });
+		await send({ country: 'SG' });
+		await send(kl, event(), { ...on, COUNT_CITIES: 'false' });
+		const data = await (await worker.fetch(new Request('https://collector.example/countries'), on)).json();
+		expect(data.cities).toEqual([
+			{ country: 'US', region: 'Oregon', city: 'Portland', views: 6, lat: null, lon: null },
+			{ country: 'MY', region: 'Kuala Lumpur', city: 'Kuala Lumpur', views: 5, lat: 3.1, lon: 101.7 },
+			{ country: 'US', region: 'Maine', city: 'Portland', views: 5, lat: 43.7, lon: -70.3 },
+		]);
+		expect((await rows()).every(row => row.city === null && row.country === null)).toBe(true);
 	});
 });

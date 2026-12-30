@@ -2,7 +2,7 @@ import crawlerTokens from '../crawler_tokens.json';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_BODY = 4096;
-// Countries with fewer views than this are listed publicly without a number.
+// Countries with fewer views than this are listed publicly without a number. Cities are left out.
 const MIN_PUBLIC_VIEWS = 5;
 const list = value => new Set((value || '').split(',').map(item => item.trim()).filter(Boolean));
 
@@ -78,7 +78,25 @@ async function readBody(request) {
 	return JSON.parse(text + decoder.decode());
 }
 
-// Public totals for the map: country codes and view counts, nothing about individual visits.
+// Totals per city. Older records have no region, so those views join the city's best-known region.
+async function cityTotals(env) {
+	const { results } = await env.DB.prepare(`SELECT country, region, city, SUM(views) AS views, MAX(lat) AS lat, MAX(lon) AS lon
+        FROM city_views GROUP BY country, region, city ORDER BY region = '', views DESC`).all();
+	const cities = new Map();
+	for (const row of results) {
+		const key = JSON.stringify([row.country, row.city]);
+		const known = cities.get(key) || [];
+		if (!row.region && known.length) {
+			known[0].views += row.views;
+			known[0].lat ??= row.lat;
+			known[0].lon ??= row.lon;
+		} else cities.set(key, [...known, row]);
+	}
+	return [...cities.values()].flat().filter(row => row.views >= MIN_PUBLIC_VIEWS)
+		.sort((a, b) => b.views - a.views || a.city.localeCompare(b.city)).slice(0, 500);
+}
+
+// Public totals for the map: places and view counts, nothing about individual visits.
 async function countryTotals(request, env) {
 	const headers = { 'Cache-Control': 'public, max-age=60', 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' };
 	const origin = request.headers.get('Origin');
@@ -93,7 +111,8 @@ async function countryTotals(request, env) {
 			else few.push(row.country);
 		}
 		const since = results.reduce((first, row) => (!first || row.since < first ? row.since : first), null);
-		return new Response(JSON.stringify({ since, countries, few: few.sort() }), { headers });
+		const cities = env.COUNT_CITIES === 'true' ? await cityTotals(env) : [];
+		return new Response(JSON.stringify({ since, countries, few: few.sort(), cities }), { headers });
 	} catch {
 		return new Response('{"error":"unavailable"}', { status: 503, headers: { ...headers, 'Cache-Control': 'no-store' } });
 	}
@@ -178,6 +197,18 @@ export default {
                     SELECT ?, ?, 1 WHERE NOT EXISTS (SELECT 1 FROM analytics WHERE event_id = ?)
                     ON CONFLICT(month, country) DO UPDATE SET views = views + 1`)
 					.bind(new Date(now).toISOString().slice(0, 7), place, eventId));
+				// The city as Cloudflare estimates it, with its position rounded to about 10 km.
+				const text = value => (typeof value === 'string' && value.length <= 80 ? value.trim() : '');
+				const degrees = value => (value && Number.isFinite(Number(value)) ? Math.round(Number(value) * 10) / 10 : null);
+				const city = text(request.cf.city), lat = degrees(request.cf.latitude), lon = degrees(request.cf.longitude);
+				if (env.COUNT_CITIES === 'true' && city) {
+					statements.push(env.DB.prepare(`INSERT INTO city_views (month, country, region, city, lat, lon, views)
+                        SELECT ?, ?, ?, ?, ?, ?, 1 WHERE NOT EXISTS (SELECT 1 FROM analytics WHERE event_id = ?)
+                        ON CONFLICT(month, country, region, city) DO UPDATE SET views = views + 1,
+                            lat = COALESCE(lat, excluded.lat), lon = COALESCE(lon, excluded.lon)`)
+						.bind(new Date(now).toISOString().slice(0, 7), place, text(request.cf.region), city,
+							lon === null ? null : lat, lat === null ? null : lon, eventId));
+				}
 			}
 			statements.push(insert);
 			if (visitor) statements.push(env.DB.prepare(`INSERT INTO visitors (visitor_id, first_seen, last_seen)
